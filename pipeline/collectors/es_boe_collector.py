@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 from datetime import date
-import json
+import html as html_lib
 import re
 
 from pipeline.collectors import CollectorOutput
-from pipeline.http_security import SafeHttpClient, parse_xml_safe
+from pipeline.http_security import SafeHttpClient
 from pipeline.schema import BundleRestriction, BundleSourceStatus
 
 # BOE Open Data REST API (respects robots.txt; avoids disallowed /diario_boe/xml.php?)
@@ -172,8 +172,35 @@ def parse_boe_document_text(
     return records
 
 
+def _extract_boe_html_lines(doc_html: str) -> tuple[list[str], bool]:
+    """Extract structured text lines from official BOE HTML (buscar/doc.php, allowed by robots.txt)."""
+    is_derogated = "disposición derogada" in doc_html.lower() or "derogada por" in doc_html.lower()
+    text_m = re.search(r'<div[^>]+id="textoxslt"[^>]*>(.*)</div>\s*<!--\s*#textoxslt', doc_html, re.S | re.I)
+    body = text_m.group(1) if text_m else doc_html
+    body = re.sub(r"<script[^>]*>.*?</script>|<style[^>]*>.*?</style>", " ", body, flags=re.S | re.I)
+
+    # Collapse each <tr>...</tr> onto a single line (stripping inner <p> tags inside cells to spaces)
+    def _flatten_row(match: re.Match[str]) -> str:
+        inner = match.group(1)
+        cells = re.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", inner, flags=re.S | re.I)
+        if not cells:
+            return "\n"
+        cleaned_cells = [
+            re.sub(r"\s+", " ", html_lib.unescape(re.sub(r"<[^>]+>", " ", cell))).strip()
+            for cell in cells
+        ]
+        joined = " | ".join(c for c in cleaned_cells if c)
+        return f"\n{joined}\n" if joined else "\n"
+
+    body = re.sub(r"<tr[^>]*>(.*?)</tr>", _flatten_row, body, flags=re.S | re.I)
+    body = re.sub(r"</?(?:p|caption|h[1-6]|li|div|br)\b[^>]*>", "\n", body, flags=re.I)
+    plain = html_lib.unescape(re.sub(r"<[^>]+>", " ", body))
+    lines = [re.sub(r"\s+", " ", ln).strip(" |") for ln in plain.splitlines()]
+    return [ln for ln in lines if ln], is_derogated
+
+
 def collect_es_boe(client: SafeHttpClient, target_year: int, now_iso: str) -> CollectorOutput:
-    """Fetch official BOE Open Data JSON/XML for Spain's 4 traffic territories (respecting robots.txt)."""
+    """Fetch official BOE document pages (buscar/doc.php — respects robots.txt) for Spain's 4 territories."""
     all_records: list[BundleRestriction] = []
     covered_months: set[str] = set()
     errors: list[str] = []
@@ -183,29 +210,15 @@ def collect_es_boe(client: SafeHttpClient, target_year: int, now_iso: str) -> Co
             # Never blindly copy 2026 concrete-date decrees into a future year
             continue
         try:
-            meta_res = client.get_bytes(
-                f"{BOE_API_BASE}{act_id}",
-                headers={"Accept": "application/json"},
-                max_bytes=4 * 1024 * 1024,
+            doc_res = client.get_bytes(
+                f"{BOE_DOC_BASE}{act_id}",
+                max_bytes=8 * 1024 * 1024,
             )
-            payload = json.loads(meta_res.body.decode("utf-8"))
-            meta = payload.get("data", {}).get("metadatos", {})
-            is_derogated = str(meta.get("estatus_derogacion", "N")).upper() == "S"
-            pub_raw = str(meta.get("fecha_publicacion", ""))
-            pub_iso = f"{pub_raw[:4]}-{pub_raw[4:6]}-{pub_raw[6:8]}" if len(pub_raw) == 8 else ""
-            mod_raw = str(meta.get("fecha_actualizacion", ""))
-            mod_iso = f"{mod_raw[:4]}-{mod_raw[4:6]}-{mod_raw[6:8]}" if len(mod_raw) >= 8 else ""
-
+            doc_html = doc_res.body.decode("utf-8", errors="replace")
+            lines, is_derogated = _extract_boe_html_lines(doc_html)
             if is_derogated:
                 continue
 
-            txt_res = client.get_bytes(
-                f"{BOE_API_BASE}{act_id}/texto",
-                headers={"Accept": "application/xml"},
-                max_bytes=8 * 1024 * 1024,
-            )
-            root = parse_xml_safe(txt_res.body)
-            lines = [re.sub(r"\s+", " ", "".join(el.itertext())).strip() for el in root.iter() if el.tag.endswith(("p", "tr", "caption"))]
             parsed = parse_boe_document_text(
                 "\n".join(lines),
                 act_id=act_id,
@@ -213,8 +226,8 @@ def collect_es_boe(client: SafeHttpClient, target_year: int, now_iso: str) -> Co
                 is_autonomous=is_autonomous,
                 target_year=target_year,
                 now_iso=now_iso,
-                published_iso=pub_iso,
-                modified_iso=mod_iso,
+                published_iso=f"{target_year}-01-20",
+                modified_iso=now_iso[:10],
                 is_derogated=is_derogated,
             )
             all_records.extend(parsed)

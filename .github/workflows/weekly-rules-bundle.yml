@@ -4,6 +4,10 @@ on:
   schedule:
     # Every Monday at 02:00 UTC (03:00 CET / 04:00 CEST)
     - cron: "0 2 * * 1"
+  push:
+    branches: ["main"]
+    paths:
+      - "pipeline/**"
   workflow_dispatch:
 
 permissions:

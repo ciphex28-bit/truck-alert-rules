@@ -21,10 +21,14 @@ USER_AGENT = "TruckAlert-WeeklyBot/1.0 (+https://github.com/ciphex28-bit/Truck-A
 DEFAULT_TIMEOUT_SECONDS = 45
 DEFAULT_MAX_DOWNLOAD_BYTES = 35 * 1024 * 1024
 MAX_REDIRECTS = 5
-MAX_ZIP_ENTRIES = 64
+MAX_ZIP_ENTRIES = 512
 MAX_XML_UNCOMPRESSED_BYTES = 25 * 1024 * 1024
 
 _DOCTYPE_OR_ENTITY_RE = re.compile(rb"<!\s*(DOCTYPE|ENTITY)\b", re.IGNORECASE)
+_SAFE_BMJ_DOCTYPE_RE = re.compile(
+    rb'<!DOCTYPE\s+dokumente\s+SYSTEM\s+"https?://www\.gesetze-im-internet\.de/dtd/[^"\[\]<>]+">\s*',
+    re.IGNORECASE,
+)
 
 
 @dataclass(frozen=True)
@@ -114,38 +118,54 @@ class SafeHttpClient:
         if headers:
             req_headers.update(headers)
         request = Request(url, headers=req_headers, method="GET")
-        opener = build_opener(_AllowlistedRedirectHandler())
 
-        with opener.open(request, timeout=self.timeout_seconds) as resp:
-            final_url = resp.geturl()
-            if not is_official_https_url(final_url):
-                raise PermissionError(f"Final URL outside official allowlist: {final_url}")
+        last_err: Exception | None = None
+        for attempt in range(3):
+            try:
+                opener = build_opener(_AllowlistedRedirectHandler())
+                with opener.open(request, timeout=self.timeout_seconds) as resp:
+                    final_url = resp.geturl()
+                    if not is_official_https_url(final_url):
+                        raise PermissionError(f"Final URL outside official allowlist: {final_url}")
 
-            declared_len = resp.headers.get("Content-Length")
-            if declared_len and declared_len.isdigit() and int(declared_len) > max_bytes:
-                raise ValueError(f"Response Content-Length {declared_len} exceeds limit {max_bytes}")
+                    declared_len = resp.headers.get("Content-Length")
+                    if declared_len and declared_len.isdigit() and int(declared_len) > max_bytes:
+                        raise ValueError(f"Response Content-Length {declared_len} exceeds limit {max_bytes}")
 
-            chunks: list[bytes] = []
-            total = 0
-            while True:
-                chunk = resp.read(64 * 1024)
-                if not chunk:
-                    break
-                total += len(chunk)
-                if total > max_bytes:
-                    raise ValueError(f"Streamed response exceeded limit {max_bytes} bytes")
-                chunks.append(chunk)
+                    chunks: list[bytes] = []
+                    total = 0
+                    while True:
+                        chunk = resp.read(64 * 1024)
+                        if not chunk:
+                            break
+                        total += len(chunk)
+                        if total > max_bytes:
+                            raise ValueError(f"Streamed response exceeded limit {max_bytes} bytes")
+                        chunks.append(chunk)
 
-            body = b"".join(chunks)
-            return FetchResult(
-                status_code=getattr(resp, "status", 200),
-                final_url=final_url,
-                content_type=resp.headers.get("Content-Type", ""),
-                etag=resp.headers.get("ETag"),
-                last_modified=resp.headers.get("Last-Modified"),
-                body=body,
-                sha256=hashlib.sha256(body).hexdigest(),
-            )
+                    body = b"".join(chunks)
+                    return FetchResult(
+                        status_code=getattr(resp, "status", 200),
+                        final_url=final_url,
+                        content_type=resp.headers.get("Content-Type", ""),
+                        etag=resp.headers.get("ETag"),
+                        last_modified=resp.headers.get("Last-Modified"),
+                        body=body,
+                        sha256=hashlib.sha256(body).hexdigest(),
+                    )
+            except (PermissionError, ValueError):
+                raise
+            except HTTPError as err:
+                if 400 <= err.code < 500:
+                    raise
+                last_err = err
+            except Exception as err:
+                last_err = err
+            if attempt < 2:
+                time.sleep(1.5 * (attempt + 1))
+
+        assert last_err is not None
+        raise last_err
 
 
 def reject_doctype_xxe(xml_bytes: bytes) -> None:
@@ -154,10 +174,13 @@ def reject_doctype_xxe(xml_bytes: bytes) -> None:
         raise PermissionError("XML payload contains forbidden DOCTYPE or ENTITY declaration")
 
 
-def parse_xml_safe(xml_bytes: bytes) -> ET.Element:
+def parse_xml_safe(xml_bytes: bytes, *, allow_bmj_dtd: bool = False) -> ET.Element:
     """Parse XML strictly after checking for forbidden DOCTYPE/ENTITY declarations."""
-    reject_doctype_xxe(xml_bytes)
-    return ET.fromstring(xml_bytes)
+    payload = xml_bytes
+    if allow_bmj_dtd:
+        payload = _SAFE_BMJ_DOCTYPE_RE.sub(b"", payload, count=1)
+    reject_doctype_xxe(payload)
+    return ET.fromstring(payload)
 
 
 def extract_primary_xml_from_zip(zip_bytes: bytes, max_uncompressed: int = MAX_XML_UNCOMPRESSED_BYTES) -> bytes:

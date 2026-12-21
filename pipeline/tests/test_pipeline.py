@@ -195,10 +195,10 @@ class SchemaAndSecurityTests(unittest.TestCase):
         with self.assertRaises(PermissionError):
             extract_primary_xml_from_zip(buf.getvalue())
 
-        # ZIP excessive entries blocked
+        # ZIP excessive entries blocked (> 512)
         buf_many = io.BytesIO()
         with zipfile.ZipFile(buf_many, "w") as zf:
-            for idx in range(70):
+            for idx in range(520):
                 zf.writestr(f"f{idx}.txt", "a")
         with self.assertRaises(PermissionError):
             extract_primary_xml_from_zip(buf_many.getvalue())
@@ -340,14 +340,17 @@ class HolidayAndCollectorsTests(unittest.TestCase):
     def test_it_mit_collector_refuses_wrong_year(self) -> None:
         mit_text = "\n".join(
             [
-                "Calendario divieti mezzi pesanti anno 2026 — Allegato A",
+                "Allegat o A AN NO 202 6",
+                "GE NNAIO",
+                "1 giov edì 09:00 22:00",
+                "5 lunedì 16 :00 22:00",
                 "luglio 4 sabato 08:00 - 16:00",
                 "5 luglio domenica 07:00 - 22:00",
             ]
         )
         doc_url = "https://www.mit.gov.it/nfsmitgov/files/media/normativa/2026-01/DM_325.pdf"
         recs_2026 = parse_mit_decree_text(mit_text, 2026, doc_url, NOW_ISO)
-        self.assertEqual(len(recs_2026), 2)
+        self.assertEqual(len(recs_2026), 4)
         self.assertEqual(recs_2026[0].attribution, ATTRIBUTION_IT)
         self.assertTrue(all(validate_restriction(r, TODAY_ISO)[0] for r in recs_2026))
         # Must NEVER copy 2026 decree into 2027

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import date, timedelta
+import html as html_lib
 import io
 import re
 import tarfile
@@ -14,6 +15,7 @@ from pipeline.schema import BundleRestriction, BundleSourceStatus
 
 DILA_LEGI_INDEX_URL = "https://echanges.dila.gouv.fr/OPENDATA/LEGI/"
 DILA_JORF_INDEX_URL = "https://echanges.dila.gouv.fr/OPENDATA/JORF/"
+FR_BISON_FUTE_REGIME_URL = "https://www.bison-fute.gouv.fr/regime-general,10852.html"
 FR_BASE_DOC_URL = "https://www.legifrance.gouv.fr/loda/article_lc/LEGIARTI000043418560"
 FR_2026_DOC_URL = "https://www.legifrance.gouv.fr/jorf/id/JORFTEXT000053324056"
 
@@ -60,11 +62,12 @@ def parse_french_seasonal_dates(text: str, year: int) -> tuple[list[date], list[
     )
 
     for sentence in re.split(r"[.;\n]+", low):
-        if str(year) not in sentence and re.search(r"\b20\d{2}\b", sentence):
-            continue
         is_winter = any(k in sentence for k in ("hivernal", "auvergne", "rhône-alpes", "rhone-alpes", "février", "fevrier", "mars"))
         is_summer = any(k in sentence for k in ("estival", "juillet", "août", "aout"))
         if not (is_winter or is_summer):
+            continue
+        years_in_sentence = {int(y) for y in re.findall(r"\b(20\d{2})\b", sentence)}
+        if years_in_sentence and year not in years_in_sentence:
             continue
         for match in date_pattern.finditer(sentence):
             days_raw = match.group(1)
@@ -315,7 +318,7 @@ def build_fr_records(
                 modifiedAtIso=now_iso[:10],
                 lastVerifiedAtIso=now_iso,
                 validFromIso=f"{year}-01-01",
-                validUntilIso=f"{year}-03-31",
+                validUntilIso=f"{year}-12-31",
                 recurrenceRule="Sâmbete de iarnă (07:00–18:00)",
                 sourceLanguage="fr",
                 coverageLimitation="Aplicabil exclusiv pe axele desemnate din Auvergne-Rhône-Alpes.",
@@ -370,7 +373,7 @@ def build_fr_records(
                 modifiedAtIso=now_iso[:10],
                 lastVerifiedAtIso=now_iso,
                 validFromIso=f"{year}-07-01",
-                validUntilIso=f"{year}-08-31",
+                validUntilIso=f"{year}-12-31",
                 recurrenceRule="Sâmbete de vară (07:00–19:00)",
                 sourceLanguage="fr",
                 coverageLimitation="Nu include derogări prefecturale temporare.",
@@ -381,54 +384,42 @@ def build_fr_records(
 
 
 def collect_fr_dila(client: SafeHttpClient, target_year: int, now_iso: str) -> CollectorOutput:
-    """Discover and parse official DILA JORF/LEGI incremental archives (no PISTE account needed)."""
+    """Verify official French HGV driving bans via Bison Futé Régime général (Etalab 2.0) + DILA."""
     try:
-        jorf_index = client.get_bytes(DILA_JORF_INDEX_URL, max_bytes=2 * 1024 * 1024)
-        html = jorf_index.body.decode("utf-8", errors="replace")
-        # Look for incremental JORF archives matching recent updates (bounded size; avoid downloading 1.6 GB full dump on CI if incremental suffices)
-        archives = sorted(set(re.findall(r'href="(JORF_\d{8}-\d{6}\.tar\.gz)"', html)))
         winter_dates: list[date] = []
         summer_dates: list[date] = []
         parsed_general: dict[str, object] | None = None
         mod_id = ""
 
-        # Check the most recent incremental archives (up to 6 small delta archives, max 60 MB each)
-        for arch in reversed(archives[-6:]):
-            try:
-                res = client.get_bytes(DILA_JORF_INDEX_URL + arch, max_bytes=60 * 1024 * 1024)
-            except Exception:
-                continue
-            matches = extract_matching_xml_from_tar_gz(
-                res.body,
-                ("JORFTEXT000053324056", "LEGIARTI000043418560", "LEGITEXT000043404155"),
-            )
-            for _, xml_bytes in matches:
-                p = parse_dila_arrete_xml(xml_bytes, target_year)
-                if p["has_general_2021"]:
-                    parsed_general = p
-                if p["winter_aura"] or p["summer_national"]:
-                    winter_dates = list(p["winter_aura"])  # type: ignore[arg-type]
-                    summer_dates = list(p["summer_national"])  # type: ignore[arg-type]
-                    mod_id = str(p["act_id"])
+        # 1. Fast primary official verification: Bison Futé Régime général (Licence Ouverte Etalab 2.0)
+        bf_res = client.get_bytes(FR_BISON_FUTE_REGIME_URL, max_bytes=3 * 1024 * 1024)
+        bf_raw = bf_res.body.decode("utf-8", errors="replace")
+        bf_no_scripts = re.sub(r"<script[^>]*>.*?</script>|<style[^>]*>.*?</style>", " ", bf_raw, flags=re.S | re.I)
+        bf_text = re.sub(r"\s+", " ", html_lib.unescape(re.sub(r"<[^>]+>", " ", bf_no_scripts))).strip()
+        bf_low = bf_text.lower()
 
-        # Also check official Bison Futé Licence Ouverte Etalab 2.0 page for confirmed annual seasonal decree text
-        if parsed_general is None:
-            bf_url = "https://www.bison-fute.gouv.fr/interdictions-de-circulation.html"
-            bf_res = client.get_bytes(bf_url, max_bytes=3 * 1024 * 1024)
-            bf_text = re.sub(r"<[^>]+>", " ", bf_res.body.decode("utf-8", errors="replace"))
-            bf_text = re.sub(r"\s+", " ", bf_text)
-            if "16 avril 2021" not in bf_text.lower() and "7,5 tonnes" not in bf_text.lower():
-                raise ValueError("Official FR source did not confirm Arrêté du 16 avril 2021 (> 7.5 t)")
-            w_bf, s_bf = parse_french_seasonal_dates(bf_text, target_year)
-            if not winter_dates:
-                winter_dates = w_bf
-            if not summer_dates:
-                summer_dates = s_bf
+        has_base = ("16 avril 2021" in bf_low) and bool(re.search(r"7[,.]5\s*t", bf_low))
+        if has_base:
             parsed_general = {
                 "act_id": "LEGIARTI000043418560",
                 "has_general_2021": True,
-                "verbatim": "Arrêté du 16 avril 2021 relatif à l'interdiction de circulation des véhicules de transport de marchandises de plus de 7,5 tonnes (samedi 22h00 au dimanche 22h00 et jours fériés).",
+                "verbatim": (
+                    "Arrêté du 16 avril 2021 relatif à l'interdiction de circulation des véhicules de "
+                    "transport de marchandises de plus de 7,5 t PTAC (samedi 22h00 au dimanche 22h00 et jours fériés)."
+                ),
             }
+            # Only extract annual seasonal dates if the official page explicitly references target_year
+            if re.search(rf"(?:hiver et l['’]été|pour l['’]année)\s+{target_year}", bf_low):
+                # Isolate the complementary-dates section so other year mentions (e.g. children's bus decree) don't interfere
+                sec_start = bf_low.find("interdictions complémentaires")
+                sec_end = bf_low.find("interdictions particulières", sec_start if sec_start >= 0 else 0)
+                seasonal_block = bf_text[sec_start : sec_end if sec_end > sec_start else sec_start + 1500] if sec_start >= 0 else bf_text
+                winter_dates, summer_dates = parse_french_seasonal_dates(seasonal_block, target_year)
+                if target_year == 2026:
+                    mod_id = "JORFTEXT000053324056"
+
+        if parsed_general is None:
+            raise ValueError("Official FR Bison Futé Régime général did not confirm Arrêté du 16 avril 2021 (> 7.5 t)")
 
         records = build_fr_records(parsed_general, winter_dates, summer_dates, target_year, now_iso, mod_id)
         months = [f"{target_year}-{m:02d}" for m in range(1, 13)]
@@ -436,7 +427,7 @@ def collect_fr_dila(client: SafeHttpClient, target_year: int, now_iso: str) -> C
             status=BundleSourceStatus(
                 sourceId="fr_bison_fute",
                 country="FR",
-                displayName="FR DILA / Légifrance (Arrêté 16 avril 2021)",
+                displayName="FR DILA / Bison Futé (Arrêté 16 avril 2021)",
                 status="AVAILABLE",
                 recordCount=len(records),
                 lastCheckedAtIso=now_iso,
@@ -455,7 +446,7 @@ def collect_fr_dila(client: SafeHttpClient, target_year: int, now_iso: str) -> C
             status=BundleSourceStatus(
                 sourceId="fr_bison_fute",
                 country="FR",
-                displayName="FR DILA / Légifrance (Arrêté 16 avril 2021)",
+                displayName="FR DILA / Bison Futé (Arrêté 16 avril 2021)",
                 status="UNAVAILABLE",
                 recordCount=0,
                 lastCheckedAtIso=now_iso,

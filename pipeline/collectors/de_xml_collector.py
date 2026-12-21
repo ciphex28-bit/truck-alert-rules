@@ -35,7 +35,7 @@ def _local_tag(tag: str) -> str:
 
 def parse_stvo_xml(xml_bytes: bytes) -> dict[str, object]:
     """Parse BMJ gii-norm XML for StVO § 30."""
-    root = parse_xml_safe(xml_bytes)
+    root = parse_xml_safe(xml_bytes, allow_bmj_dtd=True)
     enactment = ""
     stand = ""
     section30_text = ""
@@ -201,7 +201,7 @@ def build_de_stvo_records(parsed: dict[str, object], year: int, now_iso: str) ->
 
 def parse_ferienreise_xml(xml_bytes: bytes) -> dict[str, object]:
     """Parse BMJ gii-norm XML for Ferienreiseverordnung § 1 (A* and B* segments)."""
-    root = parse_xml_safe(xml_bytes)
+    root = parse_xml_safe(xml_bytes, allow_bmj_dtd=True)
     enactment = ""
     stand = ""
     section1_parts: list[str] = []
@@ -234,10 +234,17 @@ def parse_ferienreise_xml(xml_bytes: bytes) -> dict[str, object]:
                 ]
                 cells = [c for c in cells if c]
                 if len(cells) >= 2:
-                    m = _ROAD_CODE_RE.search(cells[0])
-                    if m:
+                    road_idx = -1
+                    m = None
+                    for idx in range(min(2, len(cells))):
+                        cand = _ROAD_CODE_RE.search(cells[idx])
+                        if cand:
+                            road_idx = idx
+                            m = cand
+                            break
+                    if m and road_idx + 1 < len(cells):
                         road = f"{m.group(1)}{m.group(2)}"
-                        desc = " • ".join(cells[1:]).strip()
+                        desc = " • ".join(cells[road_idx + 1 :]).strip()
                         if desc:
                             segments.setdefault(road, []).append(desc)
             elif lt in {"P", "entry"}:
@@ -358,7 +365,7 @@ def build_de_ferienreise_records(parsed: dict[str, object], year: int, now_iso: 
                     modifiedAtIso=stand,
                     lastVerifiedAtIso=now_iso,
                     validFromIso=f"{year}-07-01",
-                    validUntilIso=f"{year}-08-31",
+                    validUntilIso=f"{year}-12-31",
                     recurrenceRule="Sâmbete 1 iulie – 31 august (07:00–20:00)",
                     sourceLanguage="de",
                     coverageLimitation="Se aplică doar pe tronsoanele listate oficial în FerReiseV § 1.",

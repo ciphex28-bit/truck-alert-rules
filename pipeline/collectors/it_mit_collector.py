@@ -43,18 +43,59 @@ _IT_MONTHS: dict[str, int] = {
 
 _ROW_MONTH_FIRST = re.compile(
     r"\b(gennaio|febbraio|marzo|aprile|maggio|giugno|luglio|agosto|settembre|ottobre|novembre|dicembre)\s+"
-    r"(\d{1,2})\b[^\n]{0,40}?(\d{1,2})[.:](\d{2})\s*(?:-|–|alle)\s*(\d{1,2})[.:](\d{2})",
+    r"(\d{1,2})\b[^\n]{0,40}?(\d{1,2})[.:](\d{2})\s*(?:-|–|alle|\s)\s*(\d{1,2})[.:](\d{2})",
     re.IGNORECASE,
 )
 _ROW_DAY_FIRST = re.compile(
     r"\b(\d{1,2})\s+(gennaio|febbraio|marzo|aprile|maggio|giugno|luglio|agosto|settembre|ottobre|novembre|dicembre)"
-    r"\b[^\n]{0,40}?(\d{1,2})[.:](\d{2})\s*(?:-|–|alle)\s*(\d{1,2})[.:](\d{2})",
+    r"\b[^\n]{0,40}?(\d{1,2})[.:](\d{2})\s*(?:-|–|alle|\s)\s*(\d{1,2})[.:](\d{2})",
+    re.IGNORECASE,
+)
+_ROW_UNDER_MONTH_HEADER = re.compile(
+    r"\b(\d{1,2})\s+(?:luned[ìi]|marted[ìi]|mercoled[ìi]|gioved[ìi]|venerd[ìi]|sabato|domenica)\b"
+    r"[^\n]{0,30}?(\d{1,2})[.:](\d{2})\s*(?:-|–|alle|\s)\s*(\d{1,2})[.:](\d{2})",
     re.IGNORECASE,
 )
 
 
+def _normalize_pdf_kerning(line: str) -> str:
+    """Fix common pypdf intra-word kerning splits in MIT decrees (e.g. 'GE NNAIO', '16 :00', '202 6')."""
+    s = re.sub(r"\s+", " ", line).strip()
+    s = re.sub(r"(\d)\s*:\s*(\d)", r"\1:\2", s)
+    s = re.sub(r"\b(20\d)\s+(\d)\b", r"\1\2", s)
+    # Collapse spaces inside known Italian month / weekday tokens
+    for word in (
+        "anno",
+        "allegato",
+        "calendario",
+        "gennaio",
+        "febbraio",
+        "marzo",
+        "aprile",
+        "maggio",
+        "giugno",
+        "luglio",
+        "agosto",
+        "settembre",
+        "ottobre",
+        "novembre",
+        "dicembre",
+        "domenica",
+        "sabato",
+        "lunedì",
+        "martedì",
+        "mercoledì",
+        "giovedì",
+        "venerdì",
+    ):
+        spaced = r"\s*".join(re.escape(ch) for ch in word)
+        s = re.sub(rf"\b{spaced}\b", word, s, flags=re.IGNORECASE)
+    return s
+
+
 def detect_it_decree_year(text: str, source_url: str) -> int | None:
-    for m in re.finditer(r"(?:calendario|anno|divieti|pesanti)[^\d]{0,20}(20\d{2})", text, re.IGNORECASE):
+    norm = _normalize_pdf_kerning(text)
+    for m in re.finditer(r"(?:calendario|anno|divieti|pesanti)[^\d]{0,20}(20\d{2})", norm, re.IGNORECASE):
         return int(m.group(1))
     m_url = re.search(r"(20\d{2})\.pdf", source_url)
     return int(m_url.group(1)) if m_url else None
@@ -69,12 +110,22 @@ def parse_mit_decree_text(text: str, target_year: int, doc_url: str, now_iso: st
 
     records: list[BundleRestriction] = []
     seen: set[tuple[str, str, str]] = set()
+    current_month: int | None = None
+
     for line in text.splitlines():
-        clean = re.sub(r"\s+", " ", line).strip()
+        clean = _normalize_pdf_kerning(line)
         if not clean:
             continue
+
+        # Update section month header when a month name appears (e.g. "GENNAIO" or "GENNAIO 1 giovedì 09:00 22:00")
+        for m_name, m_idx in _IT_MONTHS.items():
+            if re.search(rf"\b{m_name}\b", clean, re.IGNORECASE):
+                current_month = m_idx
+                break
+
         m1 = _ROW_MONTH_FIRST.search(clean)
         m2 = _ROW_DAY_FIRST.search(clean) if not m1 else None
+        m3 = _ROW_UNDER_MONTH_HEADER.search(clean) if (not m1 and not m2 and current_month is not None) else None
         if m1:
             mon_i = _IT_MONTHS[m1.group(1).lower()]
             day_i = int(m1.group(2))
@@ -83,6 +134,10 @@ def parse_mit_decree_text(text: str, target_year: int, doc_url: str, now_iso: st
             day_i = int(m2.group(1))
             mon_i = _IT_MONTHS[m2.group(2).lower()]
             sh, sm, eh, em = int(m2.group(3)), int(m2.group(4)), int(m2.group(5)), int(m2.group(6))
+        elif m3 and current_month is not None:
+            mon_i = current_month
+            day_i = int(m3.group(1))
+            sh, sm, eh, em = int(m3.group(2)), int(m3.group(3)), int(m3.group(4)), int(m3.group(5))
         else:
             continue
 
