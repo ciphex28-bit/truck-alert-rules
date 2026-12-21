@@ -1,0 +1,81 @@
+name: Weekly Official Rules Bundle
+
+on:
+  schedule:
+    # Every Monday at 02:00 UTC (03:00 CET / 04:00 CEST)
+    - cron: "0 2 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build-and-publish:
+    name: Build & Publish Weekly Official Rules Bundle
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: "pipeline/requirements.txt"
+
+      - name: Install pipeline dependencies
+        run: python -m pip install --upgrade pip && pip install -r pipeline/requirements.txt
+
+      - name: Run pipeline unit & security tests
+        run: python -m unittest discover -s pipeline/tests -v
+
+      - name: Download previous published bundle for per-source fail-closed fallback
+        continue-on-error: true
+        run: |
+          mkdir -p prev
+          curl --fail --silent --show-error --location --max-time 30 \
+            "https://ciphex28-bit.github.io/truck-alert-rules/bundle/v1/rules-bundle.json" \
+            -o prev/rules-bundle.json || rm -f prev/rules-bundle.json
+
+      - name: Collect official 8-country rules and build bundle
+        run: |
+          if [ -f prev/rules-bundle.json ]; then
+            python -m pipeline.build_bundle --out site/bundle/v1 --previous prev/rules-bundle.json
+          else
+            python -m pipeline.build_bundle --out site/bundle/v1
+          fi
+
+      - name: Verify SHA-256 checksum of generated bundle
+        run: |
+          cd site/bundle/v1
+          sha256sum -c rules-bundle.json.sha256
+
+      - name: Copy privacy policy and landing page into GitHub Pages artifact
+        run: |
+          cp docs/privacy-policy.html site/privacy-policy.html
+          cp docs/privacy-policy.html site/index.html
+          touch site/.nojekyll
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+        with:
+          enablement: true
+
+      - name: Upload GitHub Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
