@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import date
 import html as html_lib
 import re
+from urllib.error import URLError
 
 from pipeline.collectors import CollectorOutput
 from pipeline.collectors.es_catalonia import parse_annex
@@ -254,22 +256,49 @@ def _extract_boe_html_lines(doc_html: str) -> tuple[list[str], bool]:
     return [ln for ln in lines if ln], is_derogated
 
 
+@dataclass
+class BoeOutput(CollectorOutput):
+    failed_acts: set[str]
+
+
+class _BoeDocuments:
+    """Prefer the last reachable official host for the rest of this collection."""
+
+    def __init__(self, client: SafeHttpClient) -> None:
+        self.client = client
+        self.primary = BOE_DOC_BASE
+        self.secondary = "https://boe.es/buscar/doc.php?id="
+
+    def read(self, act_id: str) -> str:
+        for base in (self.primary, self.secondary):
+            try:
+                response = self.client.get_bytes(base + act_id, max_bytes=8 * 1024 * 1024)
+            except (TimeoutError, ConnectionError, URLError) as exc:
+                # HTTP denials, rate limits, certificate errors and robots rules are final.
+                cause = exc.reason if isinstance(exc, URLError) else exc
+                if base == self.secondary or not isinstance(cause, (TimeoutError, ConnectionError)):
+                    raise
+                continue
+            if base == self.secondary:
+                self.primary, self.secondary = self.secondary, self.primary
+            return response.body.decode("utf-8")
+        raise RuntimeError("BOE document unavailable")
+
+
 def collect_es_boe(client: SafeHttpClient, target_year: int, now_iso: str) -> CollectorOutput:
     """Fetch official BOE document pages (buscar/doc.php — respects robots.txt) for Spain's 4 territories."""
     all_records: list[BundleRestriction] = []
     covered_months: set[str] = set()
     errors: list[str] = []
+    failed_acts: set[str] = set()
+    documents = _BoeDocuments(client)
 
     for act_id, territory_label, territory, is_autonomous in TERRITORY_ACTS_2026:
         if f"-{target_year}-" not in act_id:
             # Never blindly copy 2026 concrete-date decrees into a future year
             continue
         try:
-            doc_res = client.get_bytes(
-                f"{BOE_DOC_BASE}{act_id}",
-                max_bytes=8 * 1024 * 1024,
-            )
-            doc_html = doc_res.body.decode("utf-8", errors="replace")
+            doc_html = documents.read(act_id)
             lines, is_derogated = _extract_boe_html_lines(doc_html)
             if is_derogated:
                 continue
@@ -285,8 +314,8 @@ def collect_es_boe(client: SafeHttpClient, target_year: int, now_iso: str) -> Co
                 )
             elif territory == "catalonia":
                 change = f"BOE-A-{target_year}-16758"
-                amendment = client.get_bytes(f"{BOE_DOC_BASE}{change}", max_bytes=8 * 1024 * 1024)
-                parsed = parse_annex(doc_html, amendment.body.decode("utf-8"), target_year, now_iso,
+                amendment = documents.read(change)
+                parsed = parse_annex(doc_html, amendment, target_year, now_iso,
                                      act_id, change, BOE_LICENSE_NAME, BOE_LICENSE_URL, BOE_ATTRIBUTION)
             else:
                 parsed = parse_boe_document_text(
@@ -300,13 +329,17 @@ def collect_es_boe(client: SafeHttpClient, target_year: int, now_iso: str) -> Co
                     modified_iso=now_iso[:10],
                     is_derogated=is_derogated,
                 )
+            if not parsed:
+                raise ValueError("No verifiable restrictions in BOE document")
             all_records.extend(parsed)
             covered_months.update(r.dateIso[:7] for r in parsed)
         except Exception as exc:
+            failed_acts.add(act_id)
             errors.append(f"{act_id}: {exc}")
 
     if not all_records and errors:
-        return CollectorOutput(
+        return BoeOutput(
+            failed_acts=failed_acts,
             status=BundleSourceStatus(
                 sourceId="boe",
                 country="ES",
@@ -324,7 +357,8 @@ def collect_es_boe(client: SafeHttpClient, target_year: int, now_iso: str) -> Co
             restrictions=[],
         )
 
-    return CollectorOutput(
+    return BoeOutput(
+        failed_acts=failed_acts,
         status=BundleSourceStatus(
             sourceId="boe",
             country="ES",

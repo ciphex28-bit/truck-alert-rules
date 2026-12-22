@@ -18,6 +18,7 @@ import zipfile
 from pipeline.schema import is_official_https_url
 
 USER_AGENT = "TruckAlert-WeeklyBot/1.0 (+https://github.com/ciphex28-bit/Truck-Alert)"
+BOE_HOSTS = frozenset({"www.boe.es", "boe.es"})
 DEFAULT_TIMEOUT_SECONDS = 45
 DEFAULT_MAX_DOWNLOAD_BYTES = 35 * 1024 * 1024
 MAX_REDIRECTS = 5
@@ -77,17 +78,20 @@ class SafeHttpClient:
             rp: RobotFileParser | None = None
             delay = 0.0
             try:
-                res = self.get_bytes(robots_url, max_bytes=256 * 1024, check_robots=False)
+                robots_limit = 512 * 1024 if parsed.hostname in BOE_HOSTS else 256 * 1024
+                res = self.get_bytes(robots_url, max_bytes=robots_limit, check_robots=False)
                 if res.status_code == 200:
                     rp = RobotFileParser()
                     rp.parse(res.body.decode("utf-8", errors="replace").splitlines())
                     raw_delay = rp.crawl_delay(self.user_agent) or rp.crawl_delay("*")
                     if raw_delay is not None:
-                        delay = max(0.0, min(float(raw_delay), 5.0))
+                        delay = float(raw_delay) if parsed.hostname in BOE_HOSTS else min(float(raw_delay), 5.0)
             except HTTPError as err:
-                if err.code != 404:
-                    rp = None
+                if parsed.hostname in BOE_HOSTS and err.code != 404:
+                    raise
             except Exception:
+                if parsed.hostname in BOE_HOSTS:
+                    raise
                 rp = None
             self._robots_cache[origin] = (rp, delay)
 
@@ -120,10 +124,14 @@ class SafeHttpClient:
         request = Request(url, headers=req_headers, method="GET")
 
         last_err: Exception | None = None
-        for attempt in range(3):
+        # BOE retries at the document level, once on the other official host.
+        boe = urlparse(url).hostname in BOE_HOSTS
+        attempts = 1 if boe else 3
+        timeout = min(self.timeout_seconds, 15 if check_robots else 8) if boe else self.timeout_seconds
+        for attempt in range(attempts):
             try:
                 opener = build_opener(_AllowlistedRedirectHandler())
-                with opener.open(request, timeout=self.timeout_seconds) as resp:
+                with opener.open(request, timeout=timeout) as resp:
                     final_url = resp.geturl()
                     if not is_official_https_url(final_url):
                         raise PermissionError(f"Final URL outside official allowlist: {final_url}")
@@ -161,7 +169,7 @@ class SafeHttpClient:
                 last_err = err
             except Exception as err:
                 last_err = err
-            if attempt < 2:
+            if attempt + 1 < attempts:
                 time.sleep(1.5 * (attempt + 1))
 
         assert last_err is not None

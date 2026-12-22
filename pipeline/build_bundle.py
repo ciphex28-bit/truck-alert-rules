@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from dataclasses import replace
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -12,7 +13,7 @@ from typing import Any
 from pipeline.collectors import CollectorOutput
 from pipeline.collectors.cz_si_collector import collect_cz_esbirka, collect_si_pisrs
 from pipeline.collectors.de_xml_collector import collect_de_ferienreise, collect_de_stvo
-from pipeline.collectors.es_boe_collector import collect_es_boe
+from pipeline.collectors.es_boe_collector import BoeOutput, collect_es_boe
 from pipeline.collectors.fr_dila_collector import collect_fr_dila
 from pipeline.collectors.it_mit_collector import collect_it_mit
 from pipeline.collectors.nl_be_datex_collector import collect_be_flanders, collect_nl_ndw
@@ -66,6 +67,28 @@ def merge_collector_outputs(
 
     for out in outputs:
         src_id = out.status.sourceId
+        if isinstance(out, BoeOutput) and out.failed_acts:
+            # Keep successful territories fresh. Never revive a repealed or superseded act.
+            previous = prev_sources.get(src_id)
+            retained = [
+                replace(r, dataStatus="STALE")
+                for r in prev_restrictions.get(src_id, [])
+                if previous is not None and r.sourceId == src_id and r.country == "ES"
+                and r.baseActId in out.failed_acts and validate_restriction(r, today_iso)[0]
+            ]
+            fresh = [r for r in out.restrictions if validate_restriction(r, today_iso)[0]]
+            combined = fresh + retained
+            merged_sources.append(replace(
+                out.status,
+                status="STALE" if combined else "UNAVAILABLE",
+                lastSuccessAtIso=previous.lastSuccessAtIso if previous and retained else "",
+                coveredPeriod=out.status.coveredPeriod or (previous.coveredPeriod if previous and retained else ""),
+                coveredMonths=sorted({r.dateIso[:7] for r in combined}),
+                recordCount=len(combined),
+                limitation="BOE · " + ", ".join(sorted(out.failed_acts)),
+            ))
+            merged_restrictions.extend(combined)
+            continue
         if out.status.status == "AVAILABLE":
             valid_recs: list[BundleRestriction] = []
             for rec in out.restrictions:
