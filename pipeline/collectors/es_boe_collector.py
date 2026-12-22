@@ -7,6 +7,7 @@ import html as html_lib
 import re
 
 from pipeline.collectors import CollectorOutput
+from pipeline.collectors.es_catalonia import parse_annex
 from pipeline.http_security import SafeHttpClient
 from pipeline.schema import BundleRestriction, BundleSourceStatus
 
@@ -258,7 +259,7 @@ def collect_es_boe(client: SafeHttpClient, target_year: int, now_iso: str) -> Co
     covered_months: set[str] = set()
     errors: list[str] = []
 
-    for act_id, territory_label, _, is_autonomous in TERRITORY_ACTS_2026:
+    for act_id, territory_label, territory, is_autonomous in TERRITORY_ACTS_2026:
         if f"-{target_year}-" not in act_id:
             # Never blindly copy 2026 concrete-date decrees into a future year
             continue
@@ -272,17 +273,23 @@ def collect_es_boe(client: SafeHttpClient, target_year: int, now_iso: str) -> Co
             if is_derogated:
                 continue
 
-            parsed = parse_boe_document_text(
-                "\n".join(lines),
-                act_id=act_id,
-                territory_label=territory_label,
-                is_autonomous=is_autonomous,
-                target_year=target_year,
-                now_iso=now_iso,
-                published_iso=f"{target_year}-01-20",
-                modified_iso=now_iso[:10],
-                is_derogated=is_derogated,
-            )
+            if territory == "catalonia":
+                change = f"BOE-A-{target_year}-16758"
+                amendment = client.get_bytes(f"{BOE_DOC_BASE}{change}", max_bytes=8 * 1024 * 1024)
+                parsed = parse_annex(doc_html, amendment.body.decode("utf-8"), target_year, now_iso,
+                                     act_id, change, BOE_LICENSE_NAME, BOE_LICENSE_URL, BOE_ATTRIBUTION)
+            else:
+                parsed = parse_boe_document_text(
+                    "\n".join(lines),
+                    act_id=act_id,
+                    territory_label=territory_label,
+                    is_autonomous=is_autonomous,
+                    target_year=target_year,
+                    now_iso=now_iso,
+                    published_iso=f"{target_year}-01-20",
+                    modified_iso=now_iso[:10],
+                    is_derogated=is_derogated,
+                )
             all_records.extend(parsed)
             covered_months.update(r.dateIso[:7] for r in parsed)
         except Exception as exc:
