@@ -34,26 +34,18 @@ class NavarraTests(unittest.TestCase):
             "● La carretera NA-132, entre el P.k. 36 (Tafalla) y el P.k. 47.660 (intersección con NA-5310), en ambos sentidos.",
             WHOLE,
         )
+        # Document parses cleanly, and regional NA-* roads are excluded under highways-only scope.
         self.assertIsNone(result.status.error)
-        self.assertEqual(
-            [(r.roadNumber, r.kmStart, r.kmEnd) for r in result.restrictions],
-            [("NA-132", "36", "47.660"), ("NA-5411", "-", "-")],
-        )
-        for r in result.restrictions:
-            self.assertTrue(validate_restriction(r, "2026-12-22")[0])
-            self.assertEqual((r.dateIso, r.publishedAtIso), ("2026-03-07", "2026-01-30"))
-            self.assertEqual((r.thresholdKg, r.thresholdOperator), (7500, "STRICTLY_GREATER"))
-            self.assertFalse(r.appliesToNetwork)
+        self.assertEqual(result.restrictions, [])
 
     def test_continuous_window(self):
         result = self.collect(
             "– Desde las 15:00 horas del viernes 24 de julio, hasta las 24:00 horas del domingo 26 de julio.",
             "● La carretera N-135, entre el P.k. 45 (Burguete) y el P.k. 66,490, en ambos sentidos.",
         )
-        (r,) = result.restrictions
-        self.assertEqual(
-            (r.dateIso, r.timeStart, r.endDateIso, r.timeEnd), ("2026-07-24", "15:00", "2026-07-26", "24:00")
-        )
+        # National N-135 is excluded under highways-only scope while the act remains verified.
+        self.assertIsNone(result.status.error)
+        self.assertEqual(result.restrictions, [])
 
     def test_no_guesses_on_changed_scope_or_window(self):
         for result in (

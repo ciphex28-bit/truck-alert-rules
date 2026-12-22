@@ -26,7 +26,7 @@ EXEMPTIONS_STVO_DE = (
     "fructe și legume perisabile (StVO § 30 Abs. 3)."
 )
 
-_ROAD_CODE_RE = re.compile(r"\b([AB])\s*(\d{1,3})\b")
+_ROAD_CODE_RE = re.compile(r"\b(A)\s*(\d{1,3})\b")
 
 
 def _local_tag(tag: str) -> str:

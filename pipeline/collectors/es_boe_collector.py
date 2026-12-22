@@ -13,7 +13,7 @@ from pipeline.collectors.es_basque import parse_basque
 from pipeline.collectors.es_catalonia import parse_annex
 from pipeline.collectors.es_navarra import parse_navarra
 from pipeline.http_security import SafeHttpClient
-from pipeline.schema import BundleRestriction, BundleSourceStatus
+from pipeline.schema import BundleRestriction, BundleSourceStatus, is_allowed_highway_or_network
 
 BOE_DOC_BASE = "https://www.boe.es/buscar/doc.php?id="
 
@@ -48,7 +48,7 @@ _ES_MONTHS: dict[str, int] = {
     "diciembre": 12,
 }
 
-_ROAD_ES_RE = re.compile(r"\b(AP-\d{1,2}|A-\d{1,3}|N-\d{2,3})\b")
+_ROAD_ES_RE = re.compile(r"\b(AP-\d{1,2}|A-\d{1,3})\b")
 _TIME_RANGE_RE = re.compile(r"(\d{1,2})[.:,](\d{2})\s*(?:a|-|–|hasta)\s*(\d{1,2})[.:,](\d{2})")
 _DATE_ES_RE = re.compile(
     r"(\d{1,2})\s+de\s+(enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|setiembre|octubre|noviembre|diciembre)(?:\s+de\s+(\d{4}))?",
@@ -335,8 +335,11 @@ def collect_es_boe(client: SafeHttpClient, target_year: int, now_iso: str) -> Co
                 )
             if not parsed:
                 raise ValueError("No verifiable restrictions in BOE document")
-            all_records.extend(parsed)
-            covered_months.update(r.dateIso[:7] for r in parsed)
+            highway_records = [
+                r for r in parsed if is_allowed_highway_or_network("ES", r.roadNumber, r.appliesToNetwork)
+            ]
+            all_records.extend(highway_records)
+            covered_months.update(r.dateIso[:7] for r in highway_records)
         except Exception as exc:
             failed_acts.add(act_id)
             errors.append(f"{act_id}: {exc}")

@@ -55,8 +55,6 @@ class CataloniaTests(unittest.TestCase):
             [(r.roadNumber, r.kmStart, r.direction, r.timeStart) for r in result.restrictions],
             [
                 ("A-2", "1", "Barcelona", "17:00"),
-                ("C-32", "3", "Ambos sentidos", "10:00"),
-                ("C-32", "4", "Ambos sentidos", "10:00"),
                 ("A-2", "2", "Ambos sentidos", "10:00"),
             ],
         )
@@ -74,14 +72,8 @@ class CataloniaTests(unittest.TestCase):
             + calendar("Domingos y festivos del 21/06 al 13/09.", {13: "T ****"})
         )
         self.assertIsNone(result.status.error)
-        records = result.restrictions
-        self.assertEqual(
-            [r.timeStart for r in records if r.roadNumber == "C-14" and r.dateIso == "2026-12-26"],
-            ["10:00", "17:00"],
-        )
-        self.assertEqual(sum(r.dateIso == "2026-12-25" for r in records), 2)
-        self.assertEqual(sum(r.dateIso == "2026-04-05" for r in records), 1)
-        self.assertFalse(any(r.dateIso < "2026-02-19" or r.roadNumber == "C-35" for r in records))
+        # Regional/national roads (C-14, N-II, C-35, N-145) are excluded under highways-only scope.
+        self.assertEqual(result.restrictions, [])
 
     def test_footnotes_and_unverified_documents(self):
         result = self.collect(
@@ -93,7 +85,6 @@ class CataloniaTests(unittest.TestCase):
             [(r.kmStart, r.kmEnd, r.timeStart, r.timeEnd) for r in result.restrictions],
             [
                 ("84", "149", "09:00", "17:00"),
-                ("28", "32", "06:00", "20:00"),
                 ("84,5", "210", "17:00", "22:00"),
                 ("265", "344", "17:00", "22:00"),
             ],

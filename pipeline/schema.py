@@ -104,6 +104,36 @@ VALID_OPERATORS = frozenset(
 ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 TIME_HM_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$|^24:00$")
 
+_ES_MOTORWAY_RE = re.compile(r"^(AP|A)-\d{1,3}[A-Z]?$")
+_EU_A_MOTORWAY_RE = re.compile(r"^A\d{1,3}[A-Z]?$")
+_BE_MOTORWAY_RE = re.compile(r"^(E\d{2,3}|R\d{1,2}|A\d{1,3})$")
+_CZ_MOTORWAY_RE = re.compile(r"^D\d{1,2}$")
+_SI_MOTORWAY_RE = re.compile(r"^[AH]\d{1,2}$")
+
+
+def is_motorway_code(country: str, road_number: str) -> bool:
+    """Strict motorway-only road code check across all 8 supported countries."""
+    code = (road_number or "").strip().upper()
+    if not code:
+        return False
+    c = (country or "").strip().upper()
+    if c == "ES":
+        return bool(_ES_MOTORWAY_RE.fullmatch(code))
+    if c in {"DE", "FR", "IT", "NL"}:
+        return bool(_EU_A_MOTORWAY_RE.fullmatch(code))
+    if c == "BE":
+        return bool(_BE_MOTORWAY_RE.fullmatch(code))
+    if c == "CZ":
+        return bool(_CZ_MOTORWAY_RE.fullmatch(code))
+    if c == "SI":
+        return bool(_SI_MOTORWAY_RE.fullmatch(code))
+    return False
+
+
+def is_allowed_highway_or_network(country: str, road_number: str, applies_to_network: bool) -> bool:
+    """Allow explicit motorway codes or network-wide statutory motorway bans only."""
+    return bool(applies_to_network) or is_motorway_code(country, road_number)
+
 
 def _is_strict_int(value: Any) -> bool:
     """True only for non-bool ints (Python bool subclasses int)."""
@@ -317,6 +347,8 @@ def validate_restriction(rec: BundleRestriction, today_iso: str) -> tuple[bool, 
         return False, "missing id or sourceId"
     if rec.country not in SUPPORTED_COUNTRIES_SET:
         return False, f"unsupported country {rec.country}"
+    if not is_allowed_highway_or_network(rec.country, rec.roadNumber, rec.appliesToNetwork):
+        return False, f"non-highway roadNumber {rec.roadNumber}"
     if rec.dataStatus.upper() in {"WITHDRAWN", "REVOKED"}:
         return False, f"dataStatus={rec.dataStatus}"
     if rec.category not in VALID_CATEGORIES:

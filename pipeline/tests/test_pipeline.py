@@ -260,9 +260,9 @@ class HolidayAndCollectorsTests(unittest.TestCase):
         self.assertTrue(parsed_fer["has_period"])
         self.assertTrue(parsed_fer["has_hours"])
         self.assertIn("A1", parsed_fer["segments"])  # type: ignore[operator]
-        self.assertIn("B31", parsed_fer["segments"])  # type: ignore[operator]
+        self.assertNotIn("B31", parsed_fer["segments"])  # type: ignore[operator]
         fer_recs = build_de_ferienreise_records(parsed_fer, 2026, NOW_ISO)
-        self.assertEqual(len(fer_recs), 18)  # 9 summer Saturdays * 2 roads
+        self.assertEqual(len(fer_recs), 9)  # 9 summer Saturdays * 1 Autobahn (B31 excluded)
         self.assertTrue(all(validate_restriction(r, TODAY_ISO)[0] for r in fer_recs))
 
     def test_fr_dila_collector(self) -> None:
@@ -299,16 +299,17 @@ class HolidayAndCollectorsTests(unittest.TestCase):
         self.assertTrue(all(r.attribution == ATTRIBUTION_FR for r in recs))
         self.assertTrue(all(validate_restriction(r, "2026-01-01")[0] for r in recs))
 
-    def test_dgt_shared_dates_and_merged_national_road_cells(self) -> None:
+    def test_dgt_shared_dates_and_merged_highway_cells_reject_national_roads(self) -> None:
         table = """
         <table><caption>Jueves 24 y 31 de diciembre</caption><tbody>
-        <tr><td rowspan="3">N-230</td><td>64,1</td><td>Benabarre</td>
+        <tr><td rowspan="3">A-1</td><td>64,1</td><td>Benabarre</td>
         <td>116,1</td><td>Santoréns</td><td rowspan="3">17,00-24,00</td>
         <td rowspan="3">Frontera Francia</td></tr>
         <tr><td>119,5</td><td>Buira</td><td>120,9</td><td>Bonansa</td></tr>
         <tr><td>133,6</td><td>Ginaste</td><td>149,2</td><td>Aneto</td></tr>
         </tbody></table>"""
-        doc = "<h5>ANEXO II</h5>" + table + "<h5>ANEXO III</h5>" + table.replace("N-230", "N-340")
+        national_table = table.replace("A-1", "N-230")
+        doc = "<h5>ANEXO II</h5>" + table + national_table + "<h5>ANEXO III</h5>" + table.replace("A-1", "N-340")
         lines, _ = _extract_boe_html_lines(doc)
         records = parse_boe_document_text(
             "\n".join(lines), act_id="BOE-A-2026-1255", territory_label="DGT",
@@ -322,8 +323,10 @@ class HolidayAndCollectorsTests(unittest.TestCase):
         })
         for r in records:
             self.assertEqual((r.roadNumber, r.timeStart, r.timeEnd, r.direction),
-                             ("N-230", "17:00", "24:00", "Frontera Francia"))
+                             ("A-1", "17:00", "24:00", "Frontera Francia"))
             self.assertTrue(validate_restriction(r, TODAY_ISO)[0])
+        self.assertFalse(validate_restriction(_sample_restriction(country="ES", roadNumber="N-230", appliesToNetwork=False), TODAY_ISO)[0])
+        self.assertFalse(validate_restriction(_sample_restriction(country="DE", roadNumber="B31", appliesToNetwork=False), TODAY_ISO)[0])
 
     def test_es_boe_collector_and_mandatory_credit(self) -> None:
         boe_text = "\n".join(

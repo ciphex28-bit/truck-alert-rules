@@ -88,14 +88,9 @@ class BasqueTests(unittest.TestCase):
 
     def test_shared_dates_and_explicit_year_only(self):
         result = self.collect()
-        self.assertEqual(
-            {r.dateIso for r in result.restrictions if r.roadNumber == "N-634"},
-            {"2026-12-06", "2026-12-08", "2027-01-06"},
-        )
-        self.assertEqual(
-            {r.dateIso for r in result.restrictions if r.roadNumber == "BI-734"},
-            {"2026-03-19", "2026-12-04", "2026-12-05", "2027-01-02"},
-        )
+        # National/provincial roads (N-634, BI-734) are excluded under highways-only scope.
+        self.assertFalse(any(r.roadNumber in ("N-634", "BI-734") for r in result.restrictions))
+        self.assertTrue(all(r.roadNumber in ("A-1", "A-8") for r in result.restrictions))
         statuses, records = merge_collector_outputs(
             [self.collect(year=2027)],
             {"boe": result.status},
@@ -103,8 +98,8 @@ class BasqueTests(unittest.TestCase):
             "2027-01-04",
             "2027-01-04T00:00:00Z",
         )
-        self.assertEqual([r.dateIso for r in records], ["2027-01-06"])
-        self.assertEqual(statuses[0].status, "STALE")
+        self.assertEqual(records, [])
+        self.assertEqual(statuses[0].status, "UNAVAILABLE")
 
     def test_unrecognized_layout_is_not_published(self):
         for text in (
