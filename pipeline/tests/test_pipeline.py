@@ -31,7 +31,7 @@ from pipeline.collectors.de_xml_collector import (
     parse_ferienreise_xml,
     parse_stvo_xml,
 )
-from pipeline.collectors.es_boe_collector import BOE_ATTRIBUTION, parse_boe_document_text
+from pipeline.collectors.es_boe_collector import BOE_ATTRIBUTION, _extract_boe_html_lines, parse_boe_document_text
 from pipeline.collectors.fr_dila_collector import (
     ATTRIBUTION_FR,
     build_fr_records,
@@ -298,6 +298,32 @@ class HolidayAndCollectorsTests(unittest.TestCase):
         self.assertTrue(any(r.id == "fr_dila_winter_aura_2026-02-07" for r in recs))
         self.assertTrue(all(r.attribution == ATTRIBUTION_FR for r in recs))
         self.assertTrue(all(validate_restriction(r, "2026-01-01")[0] for r in recs))
+
+    def test_dgt_shared_dates_and_merged_national_road_cells(self) -> None:
+        table = """
+        <table><caption>Jueves 24 y 31 de diciembre</caption><tbody>
+        <tr><td rowspan="3">N-230</td><td>64,1</td><td>Benabarre</td>
+        <td>116,1</td><td>Santoréns</td><td rowspan="3">17,00-24,00</td>
+        <td rowspan="3">Frontera Francia</td></tr>
+        <tr><td>119,5</td><td>Buira</td><td>120,9</td><td>Bonansa</td></tr>
+        <tr><td>133,6</td><td>Ginaste</td><td>149,2</td><td>Aneto</td></tr>
+        </tbody></table>"""
+        doc = "<h5>ANEXO II</h5>" + table + "<h5>ANEXO III</h5>" + table.replace("N-230", "N-340")
+        lines, _ = _extract_boe_html_lines(doc)
+        records = parse_boe_document_text(
+            "\n".join(lines), act_id="BOE-A-2026-1255", territory_label="DGT",
+            is_autonomous=False, target_year=2026, now_iso=NOW_ISO,
+        )
+        self.assertEqual(len(records), 6)
+        self.assertEqual(len({r.id for r in records}), 6)
+        self.assertEqual({(r.dateIso, r.kmStart, r.kmEnd) for r in records}, {
+            (day, start, end) for day in ("2026-12-24", "2026-12-31")
+            for start, end in (("64,1", "116,1"), ("119,5", "120,9"), ("133,6", "149,2"))
+        })
+        for r in records:
+            self.assertEqual((r.roadNumber, r.timeStart, r.timeEnd, r.direction),
+                             ("N-230", "17:00", "24:00", "Frontera Francia"))
+            self.assertTrue(validate_restriction(r, TODAY_ISO)[0])
 
     def test_es_boe_collector_and_mandatory_credit(self) -> None:
         boe_text = "\n".join(

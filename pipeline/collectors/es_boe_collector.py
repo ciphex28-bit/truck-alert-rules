@@ -10,8 +10,6 @@ from pipeline.collectors import CollectorOutput
 from pipeline.http_security import SafeHttpClient
 from pipeline.schema import BundleRestriction, BundleSourceStatus
 
-# BOE Open Data REST API (respects robots.txt; avoids disallowed /diario_boe/xml.php?)
-BOE_API_BASE = "https://www.boe.es/datosabiertos/api/legislacion-consolidada/id/"
 BOE_DOC_BASE = "https://www.boe.es/buscar/doc.php?id="
 
 # Mandatory BOE Condition 4 verbatim credit:
@@ -79,10 +77,35 @@ def parse_boe_document_text(
     doc_url = f"{BOE_DOC_BASE}{act_id}"
     lines = [re.sub(r"\s+", " ", ln).strip() for ln in text.splitlines() if ln.strip()]
     current_dates: list[date] = []
-    seen_keys: set[tuple[str, str, str, str, str]] = set()
+    seen_keys: set[tuple[str, ...]] = set()
+    in_dgt_ii = False
+    table_dates: list[date] = []
 
     for line in lines:
         low = line.lower()
+        if re.fullmatch(r"anexo [ivxl]+", low):
+            in_dgt_ii = not is_autonomous and low == "anexo ii"
+            current_dates = []
+            table_dates = []
+            continue
+        if "|" not in line:
+            table_dates = []
+        # A table caption can share the month across several distinct days.
+        caption = re.fullmatch(
+            r"(?:lunes|martes|miércoles|jueves|viernes|sábado|domingo) "
+            r"(\d{1,2}(?:(?:, | y )\d{1,2})*) de ([a-z]+)(?: de (\d{4}))?", low
+        )
+        if in_dgt_ii and caption and caption[2] in _ES_MONTHS:
+            current_dates = []
+            if caption[3] and int(caption[3]) != target_year:
+                continue
+            try:
+                table_dates = [date(target_year, _ES_MONTHS[caption[2]], int(day))
+                               for day in re.findall(r"\d+", caption[1])]
+            except ValueError:
+                continue
+            current_dates = table_dates
+            continue
         found_dates: list[date] = []
         for dm in _DATE_ES_RE.finditer(line):
             day_i = int(dm.group(1))
@@ -106,24 +129,32 @@ def parse_boe_document_text(
         t_end = _norm_hm(tm.group(3), tm.group(4))
         is_adr = any(k in low for k in ("mercancías peligrosas", "adr", "peligrosas"))
 
-        for road in roads:
-            if road.startswith("N-"):
-                continue  # Highways A-*/AP-* focus
+        cells = [c.strip() for c in line.split("|")]
+        segment = (in_dgt_ii and table_dates and len(cells) == 7
+                   and _ROAD_ES_RE.fullmatch(cells[0]) and _TIME_RANGE_RE.fullmatch(cells[5])
+                   and all(re.fullmatch(r"\d+(?:[.,]\d+)?", cells[i]) for i in (1, 3)))
+        km_start, km_end, direction = (cells[1], cells[3], cells[6]) if segment else ("-", "-", "Conform rezoluției BOE")
+        for road in ([cells[0]] if segment else roads):
+            if road.startswith("N-") and not segment:
+                continue
             for d in current_dates:
-                key = (act_id, road, d.isoformat(), t_start, t_end)
+                key = (act_id, road, d.isoformat(), t_start, t_end, km_start, km_end, direction)
                 if key in seen_keys:
                     continue
                 seen_keys.add(key)
+                record_id = f"es_boe_{act_id}_{road}_{d.isoformat()}_{t_start.replace(':', '')}"
+                if segment:
+                    record_id += f"_{t_end.replace(':', '')}_{km_start}_{km_end}_{direction}"
                 records.append(
                     BundleRestriction(
-                        id=f"es_boe_{act_id}_{road}_{d.isoformat()}_{t_start.replace(':', '')}",
+                        id=record_id,
                         sourceId="boe",
                         country="ES",
                         region=territory_label,
                         roadNumber=road,
-                        kmStart="-",
-                        kmEnd="-",
-                        direction="Conform rezoluției BOE",
+                        kmStart=km_start,
+                        kmEnd=km_end,
+                        direction=direction,
                         dateIso=d.isoformat(),
                         endDateIso=d.isoformat(),
                         timeStart=t_start,
@@ -152,7 +183,7 @@ def parse_boe_document_text(
                         licenseUrl=BOE_LICENSE_URL,
                         attribution=BOE_ATTRIBUTION,
                         documentUrl=doc_url,
-                        documentLocation="Anexo",
+                        documentLocation="Anexo II" if in_dgt_ii else "Anexo",
                         documentVersion=act_id,
                         publishedAtIso=published_iso or f"{target_year}-01-20",
                         modifiedAtIso=modified_iso or now_iso[:10],
@@ -192,6 +223,28 @@ def _extract_boe_html_lines(doc_html: str) -> tuple[list[str], bool]:
         joined = " | ".join(c for c in cleaned_cells if c)
         return f"\n{joined}\n" if joined else "\n"
 
+    # Expand shared road, time and direction only inside one seven-column DGT table.
+    def expand_segments(table: re.Match[str]) -> str:
+        shared: tuple[str, str, str] | None = None
+        remaining = 0
+
+        def expand_row(row: re.Match[str]) -> str:
+            nonlocal shared, remaining
+            cells = re.findall(r"<td\b[^>]*>.*?</td>", row[1], re.DOTALL | re.IGNORECASE)
+            if remaining and shared and len(cells) == 4 and not re.search(r"(?:row|col)span", row[1], re.IGNORECASE):
+                remaining -= 1
+                return "<tr>" + shared[0] + "".join(cells) + shared[1] + shared[2] + "</tr>"
+            remaining = 0
+            if len(cells) == 7:
+                shared = (cells[0], cells[5], cells[6])
+                spans = [re.search(r"""rowspan\s*=\s*["']?(\d{1,3})\b""", cell, re.IGNORECASE) for cell in shared]
+                if spans[0] and all(s and s[1] == spans[0][1] for s in spans):
+                    remaining = int(spans[0][1]) - 1
+            return row[0]
+
+        return re.sub(r"<tr\b[^>]*>(.*?)</tr>", expand_row, table[0], flags=re.DOTALL | re.IGNORECASE)
+
+    body = re.sub(r"<table\b[^>]*>.*?</table>", expand_segments, body, flags=re.DOTALL | re.IGNORECASE)
     body = re.sub(r"<tr[^>]*>(.*?)</tr>", _flatten_row, body, flags=re.S | re.I)
     body = re.sub(r"</?(?:p|caption|h[1-6]|li|div|br)\b[^>]*>", "\n", body, flags=re.I)
     plain = html_lib.unescape(re.sub(r"<[^>]+>", " ", body))
