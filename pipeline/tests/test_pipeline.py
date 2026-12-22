@@ -572,6 +572,34 @@ class BundleMergeAndArtifactTests(unittest.TestCase):
             self.assertIn("de_stvo_30", loaded_src)
             self.assertEqual(len(loaded_recs["it_mit_decree"]), 1)
 
+            # Verify per-country JSON artifacts, exact file SHA-256, and timestamp-invariant contentHash
+            self.assertEqual(set(manifest["countries"].keys()), set(SUPPORTED_COUNTRIES_8))
+            for code, meta in manifest["countries"].items():
+                c_bytes = (out_dir / meta["path"]).read_bytes()
+                self.assertEqual(hashlib.sha256(c_bytes).hexdigest(), meta["sha256"])
+                self.assertEqual(meta["sizeBytes"], len(c_bytes))
+            self.assertEqual(manifest["countries"]["DE"]["recordCount"], 1)
+            self.assertEqual(manifest["countries"]["IT"]["recordCount"], 1)
+
+            doc_next_day = BundleDocument(
+                schemaVersion=SCHEMA_VERSION,
+                bundleId="truckalert-eu8-2026-06-16",
+                weekKey="2026-06-16",
+                generatedAtIso="2026-06-16T02:00:00Z",
+                supportedCountries=list(SUPPORTED_COUNTRIES_8),
+                targetMinMassKg=TARGET_MIN_INCLUSIVE_KG,
+                sources=sources,
+                restrictions=[
+                    BundleRestriction.from_dict({**r.to_dict(), "lastVerifiedAtIso": "2026-06-16T02:00:00Z"})
+                    for r in recs
+                ],
+            )
+            manifest_next = write_bundle_artifacts(doc_next_day, out_dir / "next")
+            self.assertEqual(
+                manifest["countries"]["DE"]["contentHash"],
+                manifest_next["countries"]["DE"]["contentHash"],
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

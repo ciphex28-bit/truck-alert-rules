@@ -130,8 +130,38 @@ def merge_collector_outputs(
     return merged_sources, merged_restrictions
 
 
+def _country_content_hash(
+    country_sources: list[BundleSourceStatus],
+    country_restrictions: list[BundleRestriction],
+) -> str:
+    """Deterministic SHA-256 over a country's actual restriction content (ignoring sync timestamps)."""
+    canonical_restrictions = []
+    for r in country_restrictions:
+        d = r.to_dict()
+        d.pop("lastVerifiedAtIso", None)
+        canonical_restrictions.append(d)
+    canonical_sources = [
+        {
+            "sourceId": s.sourceId,
+            "status": s.status,
+            "coveredPeriod": s.coveredPeriod,
+            "coveredMonths": s.coveredMonths,
+            "limitation": s.limitation,
+            "error": s.error,
+        }
+        for s in sorted(country_sources, key=lambda x: x.sourceId)
+    ]
+    payload = json.dumps(
+        {"sources": canonical_sources, "restrictions": canonical_restrictions},
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
+
+
 def write_bundle_artifacts(doc: BundleDocument, out_dir: Path) -> dict[str, Any]:
-    """Serialize, validate, hash, and atomically write rules-bundle.json, .sha256, and manifest.json."""
+    """Serialize, validate, hash, and atomically write rules-bundle.json, per-country JSONs, .sha256, and manifest.json."""
     out_dir.mkdir(parents=True, exist_ok=True)
     payload_dict = doc.to_dict()
     ok, reason = validate_bundle_dict(payload_dict)
@@ -150,7 +180,36 @@ def write_bundle_artifacts(doc: BundleDocument, out_dir: Path) -> dict[str, Any]
     bundle_path.write_bytes(json_bytes)
     sha_path.write_text(f"{digest}  rules-bundle.json\n", encoding="ascii")
 
-    counts_by_country = {c: sum(1 for r in doc.restrictions if r.country == c) for c in SUPPORTED_COUNTRIES_8}
+    countries_dir = out_dir / "countries"
+    countries_dir.mkdir(parents=True, exist_ok=True)
+    countries_manifest: dict[str, dict[str, Any]] = {}
+    for country in SUPPORTED_COUNTRIES_8:
+        c_sources = [s for s in doc.sources if s.country == country]
+        c_restrictions = [r for r in doc.restrictions if r.country == country]
+        c_payload = {
+            "schemaVersion": doc.schemaVersion,
+            "bundleId": f"{doc.bundleId}-{country}",
+            "weekKey": doc.weekKey,
+            "generatedAtIso": doc.generatedAtIso,
+            "country": country,
+            "supportedCountries": list(doc.supportedCountries),
+            "targetMinMassKg": doc.targetMinMassKg,
+            "sources": [s.to_dict() for s in c_sources],
+            "restrictions": [r.to_dict() for r in c_restrictions],
+        }
+        c_bytes = (json.dumps(c_payload, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
+        c_sha = hashlib.sha256(c_bytes).hexdigest()
+        c_content_hash = _country_content_hash(c_sources, c_restrictions)
+        (countries_dir / f"{country}.json").write_bytes(c_bytes)
+        countries_manifest[country] = {
+            "path": f"countries/{country}.json",
+            "sha256": c_sha,
+            "contentHash": c_content_hash,
+            "sizeBytes": len(c_bytes),
+            "recordCount": len(c_restrictions),
+        }
+
+    counts_by_country = {c: countries_manifest[c]["recordCount"] for c in SUPPORTED_COUNTRIES_8}
     manifest = {
         "schemaVersion": doc.schemaVersion,
         "bundleId": doc.bundleId,
@@ -160,6 +219,7 @@ def write_bundle_artifacts(doc: BundleDocument, out_dir: Path) -> dict[str, Any]
         "sizeBytes": len(json_bytes),
         "totalRestrictions": len(doc.restrictions),
         "countsByCountry": counts_by_country,
+        "countries": countries_manifest,
         "sources": [
             {
                 "sourceId": s.sourceId,
