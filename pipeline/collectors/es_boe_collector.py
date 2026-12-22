@@ -8,6 +8,7 @@ import re
 
 from pipeline.collectors import CollectorOutput
 from pipeline.collectors.es_catalonia import parse_annex
+from pipeline.collectors.es_navarra import parse_navarra
 from pipeline.http_security import SafeHttpClient
 from pipeline.schema import BundleRestriction, BundleSourceStatus
 
@@ -273,7 +274,16 @@ def collect_es_boe(client: SafeHttpClient, target_year: int, now_iso: str) -> Co
             if is_derogated:
                 continue
 
-            if territory == "catalonia":
+            if territory == "navarra":
+                publication = re.search(r", de (\d{1,2}) de (\w+) de (\d{4}), páginas", doc_html)
+                if not publication or int(publication[3]) != target_year:
+                    raise ValueError("Navarra: unverified BOE publication date")
+                published = date(target_year, _ES_MONTHS[publication[2]], int(publication[1]))
+                parsed = parse_navarra(
+                    lines, target_year, now_iso, act_id, published.isoformat(), _ES_MONTHS,
+                    BOE_LICENSE_NAME, BOE_LICENSE_URL, BOE_ATTRIBUTION,
+                )
+            elif territory == "catalonia":
                 change = f"BOE-A-{target_year}-16758"
                 amendment = client.get_bytes(f"{BOE_DOC_BASE}{change}", max_bytes=8 * 1024 * 1024)
                 parsed = parse_annex(doc_html, amendment.body.decode("utf-8"), target_year, now_iso,

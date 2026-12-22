@@ -1,5 +1,6 @@
 import unittest
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from pipeline.collectors.es_boe_collector import collect_es_boe
 from pipeline.collectors.es_catalonia import COLUMNS
@@ -40,7 +41,12 @@ class CataloniaTests(unittest.TestCase):
             doc = {"6095": base, "16758": amendment if change else ""}.get(url.split("-")[-1], "")
             return SimpleNamespace(body=doc.encode())
 
-        return collect_es_boe(SimpleNamespace(get_bytes=fetch), 2026, "2026-12-22T00:00:00Z")
+        # This fixture only supplies SCT documents, not the independent Navarra annex.
+        with patch(
+            "pipeline.collectors.es_boe_collector.TERRITORY_ACTS_2026",
+            (("BOE-A-2026-6095", "Catalonia (SCT)", "catalonia", True),),
+        ):
+            return collect_es_boe(SimpleNamespace(get_bytes=fetch), 2026, "2026-12-22T00:00:00Z")
 
     def test_cells_and_direction(self):
         result = self.collect(calendar("Martes 8/12.", {1: "T (B)", 5: "M", 7: "D"}))
