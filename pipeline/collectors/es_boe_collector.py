@@ -9,6 +9,7 @@ import re
 from urllib.error import URLError
 
 from pipeline.collectors import CollectorOutput
+from pipeline.collectors.es_basque import parse_basque
 from pipeline.collectors.es_catalonia import parse_annex
 from pipeline.collectors.es_navarra import parse_navarra
 from pipeline.http_security import SafeHttpClient
@@ -293,22 +294,25 @@ def collect_es_boe(client: SafeHttpClient, target_year: int, now_iso: str) -> Co
     failed_acts: set[str] = set()
     documents = _BoeDocuments(client)
 
-    for act_id, territory_label, territory, is_autonomous in TERRITORY_ACTS_2026:
-        if f"-{target_year}-" not in act_id:
-            # Never blindly copy 2026 concrete-date decrees into a future year
-            continue
+    acts = [entry for entry in TERRITORY_ACTS_2026 if f"-{target_year}-" in entry[0]]
+    if not acts:
+        # A missing edition is not an empty calendar. The merge retains only unexpired records.
+        failed_acts.update(entry[0] for entry in TERRITORY_ACTS_2026)
+        errors.append(f"BOE: no verified annual resolutions for {target_year}")
+    for act_id, territory_label, territory, is_autonomous in acts:
         try:
             doc_html = documents.read(act_id)
             lines, is_derogated = _extract_boe_html_lines(doc_html)
             if is_derogated:
                 continue
 
-            if territory == "navarra":
+            if territory in ("navarra", "pais_vasco"):
                 publication = re.search(r", de (\d{1,2}) de (\w+) de (\d{4}), páginas", doc_html)
                 if not publication or int(publication[3]) != target_year:
-                    raise ValueError("Navarra: unverified BOE publication date")
+                    raise ValueError(f"{territory}: unverified BOE publication date")
                 published = date(target_year, _ES_MONTHS[publication[2]], int(publication[1]))
-                parsed = parse_navarra(
+                parser = parse_navarra if territory == "navarra" else parse_basque
+                parsed = parser(
                     lines, target_year, now_iso, act_id, published.isoformat(), _ES_MONTHS,
                     BOE_LICENSE_NAME, BOE_LICENSE_URL, BOE_ATTRIBUTION,
                 )
