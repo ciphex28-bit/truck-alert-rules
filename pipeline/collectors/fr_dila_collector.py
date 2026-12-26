@@ -311,10 +311,10 @@ def build_fr_records(
                 licenseName=LICENSE_NAME_FR,
                 licenseUrl=LICENSE_URL_FR,
                 attribution=ATTRIBUTION_FR,
-                documentUrl=FR_2026_DOC_URL,
+                documentUrl=FR_2026_DOC_URL if year == 2026 else FR_BASE_DOC_URL,
                 documentLocation="Période hivernale",
                 documentVersion=modification_act_id or f"FR-{year}",
-                publishedAtIso=f"{year - 1}-12-26",
+                publishedAtIso=f"{year - 1}-12-26" if year == 2026 else now_iso[:10],
                 modifiedAtIso=now_iso[:10],
                 lastVerifiedAtIso=now_iso,
                 validFromIso=f"{year}-01-01",
@@ -366,10 +366,10 @@ def build_fr_records(
                 licenseName=LICENSE_NAME_FR,
                 licenseUrl=LICENSE_URL_FR,
                 attribution=ATTRIBUTION_FR,
-                documentUrl=FR_2026_DOC_URL,
+                documentUrl=FR_2026_DOC_URL if year == 2026 else FR_BASE_DOC_URL,
                 documentLocation="Période estivale",
                 documentVersion=modification_act_id or f"FR-{year}",
-                publishedAtIso=f"{year - 1}-12-26",
+                publishedAtIso=f"{year - 1}-12-26" if year == 2026 else now_iso[:10],
                 modifiedAtIso=now_iso[:10],
                 lastVerifiedAtIso=now_iso,
                 validFromIso=f"{year}-07-01",
@@ -383,7 +383,13 @@ def build_fr_records(
     return records
 
 
-def collect_fr_dila(client: SafeHttpClient, target_year: int, now_iso: str) -> CollectorOutput:
+def collect_fr_dila(
+    client: SafeHttpClient,
+    target_year: int,
+    now_iso: str,
+    *,
+    include_next_year_january: bool = False,
+) -> CollectorOutput:
     """Verify official French HGV driving bans via Bison Futé Régime général (Etalab 2.0) + DILA."""
     try:
         winter_dates: list[date] = []
@@ -423,6 +429,19 @@ def collect_fr_dila(client: SafeHttpClient, target_year: int, now_iso: str) -> C
 
         records = build_fr_records(parsed_general, winter_dates, summer_dates, target_year, now_iso, mod_id)
         months = [f"{target_year}-{m:02d}" for m in range(1, 13)]
+        covered_period = f"FR {target_year} ({len(winter_dates)} iarnă, {len(summer_dates)} vară)"
+        if include_next_year_january:
+            next_year = target_year + 1
+            jan_prefix = f"{next_year}-01"
+            # Permanent general regime only for next-year January; never copy seasonal dates from target_year.
+            early_next = [
+                r for r in build_fr_records(parsed_general, [], [], next_year, now_iso, "")
+                if r.dateIso.startswith(jan_prefix)
+            ]
+            if early_next:
+                records.extend(early_next)
+                months.append(jan_prefix)
+                covered_period = f"FR {target_year}–{jan_prefix} ({len(winter_dates)} iarnă, {len(summer_dates)} vară)"
         return CollectorOutput(
             status=BundleSourceStatus(
                 sourceId="fr_bison_fute",
@@ -435,7 +454,7 @@ def collect_fr_dila(client: SafeHttpClient, target_year: int, now_iso: str) -> C
                 documentUrl=FR_BASE_DOC_URL,
                 licenseName=LICENSE_NAME_FR,
                 attribution=ATTRIBUTION_FR,
-                coveredPeriod=f"FR {target_year} ({len(winter_dates)} iarnă, {len(summer_dates)} vară)",
+                coveredPeriod=covered_period,
                 coveredMonths=months,
                 limitation="Nu acoperă derogările prefecturale temporare sau restricțiile locale de drumuri concesionate.",
             ),

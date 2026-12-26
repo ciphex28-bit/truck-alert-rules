@@ -20,6 +20,7 @@ from pipeline.schema import is_official_https_url
 USER_AGENT = "TruckAlert-WeeklyBot/1.0 (+https://github.com/ciphex28-bit/Truck-Alert)"
 BOE_HOSTS = frozenset({"www.boe.es", "boe.es"})
 DEFAULT_TIMEOUT_SECONDS = 45
+ROBOTS_TIMEOUT_SECONDS = 8
 DEFAULT_MAX_DOWNLOAD_BYTES = 35 * 1024 * 1024
 MAX_REDIRECTS = 5
 MAX_ZIP_ENTRIES = 512
@@ -79,7 +80,7 @@ class SafeHttpClient:
             delay = 0.0
             try:
                 robots_limit = 512 * 1024 if parsed.hostname in BOE_HOSTS else 256 * 1024
-                res = self.get_bytes(robots_url, max_bytes=robots_limit, check_robots=False)
+                res = self.get_bytes(robots_url, max_bytes=robots_limit, check_robots=False, timeout_override=ROBOTS_TIMEOUT_SECONDS)
                 if res.status_code == 200:
                     rp = RobotFileParser()
                     rp.parse(res.body.decode("utf-8", errors="replace").splitlines())
@@ -107,6 +108,7 @@ class SafeHttpClient:
         max_bytes: int = DEFAULT_MAX_DOWNLOAD_BYTES,
         headers: dict[str, str] | None = None,
         check_robots: bool = True,
+        timeout_override: int | None = None,
     ) -> FetchResult:
         if not is_official_https_url(url):
             raise PermissionError(f"Blocked non-official or non-HTTPS URL: {url}")
@@ -127,7 +129,7 @@ class SafeHttpClient:
         # BOE retries at the document level, once on the other official host.
         boe = urlparse(url).hostname in BOE_HOSTS
         attempts = 1 if boe else 3
-        timeout = min(self.timeout_seconds, 15 if check_robots else 8) if boe else self.timeout_seconds
+        timeout = timeout_override if timeout_override is not None else (min(self.timeout_seconds, 15 if check_robots else 8) if boe else self.timeout_seconds)
         for attempt in range(attempts):
             try:
                 opener = build_opener(_AllowlistedRedirectHandler())

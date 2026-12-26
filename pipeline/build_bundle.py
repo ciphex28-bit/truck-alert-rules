@@ -32,6 +32,11 @@ from pipeline.schema import (
 MAX_PUBLISHED_BUNDLE_BYTES = 5 * 1024 * 1024
 
 
+def is_transition_window(now: datetime) -> bool:
+    """Last 14 days of December: prepare deterministic permanent (DE/FR) early-January rules for next year."""
+    return now.month == 12 and now.day >= 18
+
+
 def load_previous_bundle(path: Path | None) -> tuple[dict[str, BundleSourceStatus], dict[str, list[BundleRestriction]]]:
     """Load previous published bundle for per-source fail-closed retention on transient upstream failures."""
     if path is None or not path.exists():
@@ -246,10 +251,11 @@ def run_build(out_dir: Path, previous_bundle: Path | None = None, now_utc: datet
     client = SafeHttpClient()
     prev_sources, prev_recs = load_previous_bundle(previous_bundle)
 
+    transition = is_transition_window(now)
     outputs = [
-        collect_de_stvo(client, target_year, now_iso),
+        collect_de_stvo(client, target_year, now_iso, include_next_year_january=transition),
         collect_de_ferienreise(client, target_year, now_iso),
-        collect_fr_dila(client, target_year, now_iso),
+        collect_fr_dila(client, target_year, now_iso, include_next_year_january=transition),
         collect_es_boe(client, target_year, now_iso),
         collect_it_mit(client, target_year, now_iso),
         collect_nl_ndw(client, now_iso),

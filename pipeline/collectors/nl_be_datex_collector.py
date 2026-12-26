@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pipeline.collectors import CollectorOutput
 from pipeline.http_security import SafeHttpClient, decompress_gzip_bounded, parse_xml_safe
-from pipeline.schema import BundleRestriction, BundleSourceStatus
+from pipeline.schema import BundleRestriction, BundleSourceStatus, is_motorway_code
 
 NL_AFSLUITINGEN_URL = "https://opendata.ndw.nu/tijdelijke_verkeersmaatregelen_afsluitingen.xml.gz"
 NL_DOCS_URL = "https://opendata.ndw.nu/"
@@ -24,10 +24,63 @@ BE_ATTRIBUTION = "Agentschap Wegen en Verkeer / Vlaams Verkeerscentrum — Model
 
 _NL_ROAD_RE = re.compile(r"\b(A\d{1,3})\b", re.IGNORECASE)
 _BE_ROAD_RE = re.compile(r"\b([ERA]\d{1,3})\b", re.IGNORECASE)
+_REROUTING_TAGS = frozenset(
+    {
+        "reroutingmanagement",
+        "reroutingitinerarydescription",
+        "reroutingdescription",
+    }
+)
 
 
 def _local(tag: str) -> str:
     return tag.split("}", 1)[-1]
+
+
+def _is_valid_motorway_for_country(country: str, code: str) -> bool:
+    upper = code.strip().upper()
+    if not is_motorway_code(country, upper):
+        return False
+    if country.upper() == "NL":
+        num_str = upper[1:]
+        if not num_str.isdigit():
+            return False
+        num = int(num_str)
+        return (1 <= num <= 79) or (200 <= num <= 348)
+    return True
+
+
+def _extract_motorway_code_from_record(
+    rec_el,
+    country: str,
+    road_regex: re.Pattern[str],
+) -> str | None:
+    """Extract a verified motorway code from explicit road tags or non-rerouting text values."""
+    explicit_candidates: list[str] = []
+    value_candidates: list[str] = []
+
+    def _walk(node, in_rerouting: bool) -> None:
+        lt = _local(node.tag)
+        lt_low = lt.lower()
+        next_rerouting = in_rerouting or (lt_low in _REROUTING_TAGS)
+        txt = (node.text or "").strip()
+        if txt and not next_rerouting:
+            if lt in {"roadNumber", "roadName"}:
+                explicit_candidates.append(txt)
+            elif lt == "value":
+                value_candidates.append(txt)
+        for child in node:
+            _walk(child, next_rerouting)
+
+    _walk(rec_el, False)
+
+    for bucket in (explicit_candidates, value_candidates):
+        for text in bucket:
+            for match in road_regex.finditer(text):
+                candidate = match.group(1).upper()
+                if _is_valid_motorway_for_country(country, candidate):
+                    return candidate
+    return None
 
 
 class _EuCetCestFallback(tzinfo):
@@ -123,7 +176,6 @@ def parse_datex_full_closures(
         validity_status = ""
         start_raw = ""
         end_raw = ""
-        road_raw = ""
         comment = ""
 
         for child in rec_el.iter():
@@ -139,8 +191,6 @@ def parse_datex_full_closures(
                 start_raw = txt
             elif lt in {"overallEndTime", "endOfPeriod"} and not end_raw:
                 end_raw = txt
-            elif lt in {"roadNumber", "roadName"} and not road_raw:
-                road_raw = txt
             elif lt == "value" and not comment:
                 comment = txt
 
@@ -156,11 +206,11 @@ def parse_datex_full_closures(
             rejected += 1
             continue
 
-        m_road = road_regex.search(road_raw)
-        if not m_road:
+        road_code = _extract_motorway_code_from_record(rec_el, country, road_regex)
+        if not road_code:
+            # Fail-closed: never emit records without a verified motorway code (e.g. AlertC-only or non-motorway).
             rejected += 1
             continue
-        road_code = m_road.group(1).upper()
 
         start_dt = _parse_iso_dt(start_raw)
         end_dt = _parse_iso_dt(end_raw)

@@ -74,7 +74,13 @@ def parse_stvo_xml(xml_bytes: bytes) -> dict[str, object]:
     }
 
 
-def collect_de_stvo(client: SafeHttpClient, target_year: int, now_iso: str) -> CollectorOutput:
+def collect_de_stvo(
+    client: SafeHttpClient,
+    target_year: int,
+    now_iso: str,
+    *,
+    include_next_year_january: bool = False,
+) -> CollectorOutput:
     try:
         fetch = client.get_bytes(STVO_XML_ZIP_URL)
         xml_bytes = extract_primary_xml_from_zip(fetch.body)
@@ -83,6 +89,15 @@ def collect_de_stvo(client: SafeHttpClient, target_year: int, now_iso: str) -> C
             raise ValueError("StVO § 30 XML missing required statutory clauses (>7.5 t, 0-22 Uhr, Anhänger)")
         records = build_de_stvo_records(parsed, target_year, now_iso)
         months = [f"{target_year}-{m:02d}" for m in range(1, 13)]
+        covered_period = f"DE StVO § 30 ({target_year})"
+        if include_next_year_january:
+            next_year = target_year + 1
+            jan_prefix = f"{next_year}-01"
+            early_next = [r for r in build_de_stvo_records(parsed, next_year, now_iso) if r.dateIso.startswith(jan_prefix)]
+            if early_next:
+                records.extend(early_next)
+                months.append(jan_prefix)
+                covered_period = f"DE StVO § 30 ({target_year}–{jan_prefix})"
         return CollectorOutput(
             status=BundleSourceStatus(
                 sourceId="de_stvo_30",
@@ -95,7 +110,7 @@ def collect_de_stvo(client: SafeHttpClient, target_year: int, now_iso: str) -> C
                 documentUrl=STVO_DOC_URL,
                 licenseName=LICENSE_NAME_DE,
                 attribution=ATTRIBUTION_DE,
-                coveredPeriod=f"DE StVO § 30 ({target_year})",
+                coveredPeriod=covered_period,
                 coveredMonths=months,
                 limitation="Sărbătorile regionale (Fronleichnam, Reformationstag, Allerheiligen) se aplică exclusiv în landurile din StVO § 30 Abs. 4.",
             ),
